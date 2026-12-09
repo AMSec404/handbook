@@ -41,15 +41,43 @@ if %errorLevel% neq 0 (
 setlocal EnableExtensions EnableDelayedExpansion
 
 echo Configurando apagado del boton y opcion en pantalla de inicio...
-powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; $powercfg = Join-Path $env:SystemRoot 'System32\powercfg.exe'; $pattern = '(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b'; try { $output = & $powercfg /list; if ($LASTEXITCODE -ne 0) { throw 'No se pudieron leer los planes de energia.' }; $schemes = @([regex]::Matches(($output -join [Environment]::NewLine), $pattern) | ForEach-Object { $_.Value } | Select-Object -Unique); if ($schemes.Count -eq 0) { throw 'No se encontraron planes de energia.' }; foreach ($scheme in $schemes) { & $powercfg /setacvalueindex $scheme '4f971e89-eebd-4455-a8de-9e59040e7347' '7648efa3-dd9c-4e3e-b566-50f929386280' 3; if ($LASTEXITCODE -ne 0) { throw ('Fallo al configurar CA en el plan ' + $scheme) }; & $powercfg /setdcvalueindex $scheme '4f971e89-eebd-4455-a8de-9e59040e7347' '7648efa3-dd9c-4e3e-b566-50f929386280' 3; if ($LASTEXITCODE -ne 0) { throw ('Fallo al configurar bateria en el plan ' + $scheme) }; $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\{0}\4f971e89-eebd-4455-a8de-9e59040e7347\7648efa3-dd9c-4e3e-b566-50f929386280' -f $scheme; $values = Get-ItemProperty -LiteralPath $key -ErrorAction Stop; if ([int]$values.ACSettingIndex -ne 3 -or [int]$values.DCSettingIndex -ne 3) { throw ('No se pudo verificar el boton en el plan ' + $scheme) } }; $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'; New-Item -Path $policy -Force | Out-Null; New-ItemProperty -LiteralPath $policy -Name 'shutdownwithoutlogon' -PropertyType DWord -Value 1 -Force | Out-Null; $setting = Get-ItemProperty -LiteralPath $policy -Name 'shutdownwithoutlogon' -ErrorAction Stop; if ([int]$setting.shutdownwithoutlogon -ne 1) { throw 'No se pudo verificar shutdownwithoutlogon=1.' }; exit 0 } catch { Write-Error $_; exit 1 }"
-if errorlevel 1 (
-    echo [ERROR] No se pudo configurar o verificar el boton o la opcion de apagado.
-    pause
-    exit /b 1
+set "SCHEME_FOUND="
+for /f "tokens=2 delims=:" %%a in ('powercfg /list ^| findstr /i "GUID"') do (
+    for /f "tokens=1" %%i in ("%%a") do (
+        set "SCHEME_FOUND=1"
+        call :ConfigurePlan %%i
+        if errorlevel 1 goto :configuration_failed
+    )
 )
+if not defined SCHEME_FOUND goto :configuration_failed
+
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "shutdownwithoutlogon" /t REG_DWORD /d 1 /f >nul 2>&1
+if errorlevel 1 goto :configuration_failed
+set "POLICY_VALUE="
+for /f "tokens=3" %%v in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v "shutdownwithoutlogon" 2^>nul') do set "POLICY_VALUE=%%v"
+if /i not "%POLICY_VALUE%"=="0x1" goto :configuration_failed
 
 echo [OK] El boton solicita apagar en todos los planes.
-echo [OK] La opcion Apagar se permite en la pantalla de inicio de sesion.
+echo [OK] La opcion Apagar esta habilitada en la pantalla de inicio de sesion.
 echo El apagado puede tardar mientras Windows cierra servicios.
 pause
 exit /b 0
+
+:ConfigurePlan
+powercfg /setacvalueindex %~1 4f971e89-eebd-4455-a8de-9e59040e7347 7648efa3-dd9c-4e3e-b566-50f929386280 3 >nul 2>&1
+if errorlevel 1 exit /b 1
+powercfg /setdcvalueindex %~1 4f971e89-eebd-4455-a8de-9e59040e7347 7648efa3-dd9c-4e3e-b566-50f929386280 3 >nul 2>&1
+if errorlevel 1 exit /b 1
+set "AC_VALUE="
+for /f "tokens=3" %%v in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\%~1\4f971e89-eebd-4455-a8de-9e59040e7347\7648efa3-dd9c-4e3e-b566-50f929386280" /v ACSettingIndex 2^>nul') do set "AC_VALUE=%%v"
+if /i not "!AC_VALUE!"=="0x3" exit /b 1
+set "DC_VALUE="
+for /f "tokens=3" %%v in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\%~1\4f971e89-eebd-4455-a8de-9e59040e7347\7648efa3-dd9c-4e3e-b566-50f929386280" /v DCSettingIndex 2^>nul') do set "DC_VALUE=%%v"
+if /i not "!DC_VALUE!"=="0x3" exit /b 1
+exit /b 0
+
+:configuration_failed
+echo.
+echo [ERROR] No se pudo aplicar o verificar la accion del boton o la opcion de inicio.
+pause
+exit /b 1

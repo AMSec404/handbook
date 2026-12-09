@@ -40,28 +40,71 @@ if %errorLevel% neq 0 (
 
 setlocal EnableExtensions EnableDelayedExpansion
 
-echo Activando Alto rendimiento...
-powercfg /setactive SCHEME_MIN
-if errorlevel 1 (
-    echo [ERROR] No se pudo activar el plan de Alto rendimiento.
+set "HIGH_PERFORMANCE_GUID=8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+set "HIGH_SCHEME="
+
+echo Buscando el plan de Alto rendimiento...
+for /f "tokens=2 delims=:" %%A in ('powercfg /list ^| findstr /i /c:"High performance" /c:"Alto rendimiento" /c:"Rendimiento alto"') do (
+    for /f "tokens=1" %%G in ("%%A") do set "HIGH_SCHEME=%%G"
+)
+
+if not defined HIGH_SCHEME (
+    powercfg /list | findstr /i /c:"!HIGH_PERFORMANCE_GUID!" >nul
+    if not errorlevel 1 (
+        set "HIGH_SCHEME=!HIGH_PERFORMANCE_GUID!"
+    ) else (
+        echo Creando un plan de Alto rendimiento...
+        for /f "tokens=2 delims=:" %%A in ('powercfg /duplicatescheme !HIGH_PERFORMANCE_GUID! ^| findstr /r /i "[0-9a-f][0-9a-f]*-[0-9a-f-]*"') do (
+            for /f "tokens=1" %%G in ("%%A") do set "HIGH_SCHEME=%%G"
+        )
+    )
+)
+
+if not defined HIGH_SCHEME (
+    echo [ERROR] No se pudo encontrar ni crear el plan de Alto rendimiento.
     pause
     exit /b 1
 )
 
-powercfg /getactivescheme | findstr /i /c:"8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" >nul
+echo Activando el plan de Alto rendimiento...
+powercfg /setactive !HIGH_SCHEME! >nul 2>&1
+if errorlevel 1 goto :configuration_failed
+powercfg /getactivescheme | findstr /i /c:"!HIGH_SCHEME!" >nul
 if errorlevel 1 (
-    echo [ERROR] Windows no confirmo Alto rendimiento como plan activo.
-    pause
-    exit /b 1
+    echo [ERROR] Windows no confirmo el plan de Alto rendimiento activo.
+    goto :configuration_failed
 )
 
-powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; $powercfg = Join-Path $env:SystemRoot 'System32\powercfg.exe'; $pattern = '(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b'; try { $output = & $powercfg /list; if ($LASTEXITCODE -ne 0) { throw 'No se pudieron leer los planes de energia.' }; $schemes = @([regex]::Matches(($output -join [Environment]::NewLine), $pattern) | ForEach-Object { $_.Value } | Select-Object -Unique); if ($schemes.Count -eq 0) { throw 'No se encontraron planes de energia.' }; foreach ($scheme in $schemes) { & $powercfg /setacvalueindex $scheme '4f971e89-eebd-4455-a8de-9e59040e7347' '7648efa3-dd9c-4e3e-b566-50f929386280' 3; if ($LASTEXITCODE -ne 0) { throw ('Fallo al configurar CA en el plan ' + $scheme) }; & $powercfg /setdcvalueindex $scheme '4f971e89-eebd-4455-a8de-9e59040e7347' '7648efa3-dd9c-4e3e-b566-50f929386280' 3; if ($LASTEXITCODE -ne 0) { throw ('Fallo al configurar bateria en el plan ' + $scheme) }; $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\{0}\4f971e89-eebd-4455-a8de-9e59040e7347\7648efa3-dd9c-4e3e-b566-50f929386280' -f $scheme; $values = Get-ItemProperty -LiteralPath $key -ErrorAction Stop; if ([int]$values.ACSettingIndex -ne 3 -or [int]$values.DCSettingIndex -ne 3) { throw ('No se pudo verificar el boton en el plan ' + $scheme) } }; exit 0 } catch { Write-Error $_; exit 1 }"
-if errorlevel 1 (
-    echo [ERROR] No se pudo aplicar o verificar el apagado desde el boton.
-    pause
-    exit /b 1
+echo Configurando apagado del boton en todos los planes...
+set "SCHEME_FOUND="
+for /f "tokens=2 delims=:" %%a in ('powercfg /list ^| findstr /i "GUID"') do (
+    for /f "tokens=1" %%i in ("%%a") do (
+        set "SCHEME_FOUND=1"
+        call :ConfigurePlan %%i
+        if errorlevel 1 goto :configuration_failed
+    )
 )
+if not defined SCHEME_FOUND goto :configuration_failed
 
-echo [OK] Alto rendimiento activo; boton configurado para apagar en todos los planes.
+echo [OK] Alto rendimiento activo; boton configurado y verificado en todos los planes.
 pause
 exit /b 0
+
+:ConfigurePlan
+powercfg /setacvalueindex %~1 4f971e89-eebd-4455-a8de-9e59040e7347 7648efa3-dd9c-4e3e-b566-50f929386280 3 >nul 2>&1
+if errorlevel 1 exit /b 1
+powercfg /setdcvalueindex %~1 4f971e89-eebd-4455-a8de-9e59040e7347 7648efa3-dd9c-4e3e-b566-50f929386280 3 >nul 2>&1
+if errorlevel 1 exit /b 1
+set "AC_VALUE="
+for /f "tokens=3" %%v in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\%~1\4f971e89-eebd-4455-a8de-9e59040e7347\7648efa3-dd9c-4e3e-b566-50f929386280" /v ACSettingIndex 2^>nul') do set "AC_VALUE=%%v"
+if /i not "!AC_VALUE!"=="0x3" exit /b 1
+set "DC_VALUE="
+for /f "tokens=3" %%v in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\%~1\4f971e89-eebd-4455-a8de-9e59040e7347\7648efa3-dd9c-4e3e-b566-50f929386280" /v DCSettingIndex 2^>nul') do set "DC_VALUE=%%v"
+if /i not "!DC_VALUE!"=="0x3" exit /b 1
+exit /b 0
+
+:configuration_failed
+echo.
+echo [ERROR] No se pudo aplicar o verificar el plan o la accion del boton.
+pause
+exit /b 1
